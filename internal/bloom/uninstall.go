@@ -1344,7 +1344,7 @@ func UninstallApp(ctx context.Context, runner Runner, app AppEntry, dryRun bool)
 	launchAgents := map[string]plannedLaunchAgent{}
 	home, _ := os.UserHomeDir()
 	for _, p := range paths {
-		pathSizes[p], _ = pathSizeKB(ctx, OSRunner{}, p)
+		pathSizes[p] = plannedPathSizeKB(ctx, p)
 		if p == app.Path {
 			appBundlePlanned = true
 		}
@@ -1432,7 +1432,9 @@ func UninstallApp(ctx context.Context, runner Runner, app AppEntry, dryRun bool)
 
 	recordRemovedPath := func(p string, size int64) {
 		res.Files = append(res.Files, p)
-		res.RemovedKB += size
+		if size > 0 {
+			res.RemovedKB += size
+		}
 		if !dryRun && p == app.Path {
 			res.AppRemoved = true
 		}
@@ -2609,6 +2611,12 @@ func movePathToTrashStubbornGuarded(ctx context.Context, runner Runner, p, expec
 	if expectedIdentity != "" && cleanPathIdentity(p) != expectedIdentity {
 		return errors.New("app bundle changed during uninstall")
 	}
+	// The repairs walk the whole tree. Inside another app's container that
+	// walk raises macOS's data-access prompt without Full Disk Access and
+	// waits on it, and no flag or mode change lifts a privacy refusal.
+	if readWouldAskForAppData(p) {
+		return fmt.Errorf("could not move to Trash")
+	}
 	if stopped() {
 		return errTrashMoveStopped
 	}
@@ -2630,6 +2638,21 @@ func movePathToTrashStubbornGuarded(ctx context.Context, runner Runner, p, expec
 }
 
 const pathSizeProbeTimeout = 10 * time.Second
+
+// unmeasuredSizeKB stands for a planned path Bloom did not measure. It adds
+// nothing to a total and is logged as an unknown size.
+const unmeasuredSizeKB = -1
+
+// plannedPathSizeKB measures a path for an uninstall plan. Without Full Disk
+// Access a path inside another app's container stays unmeasured, because du
+// would raise macOS's data-access prompt and wait on it.
+func plannedPathSizeKB(ctx context.Context, p string) int64 {
+	if readWouldAskForAppData(p) {
+		return unmeasuredSizeKB
+	}
+	size, _ := pathSizeKB(ctx, OSRunner{}, p)
+	return size
+}
 
 func pathSizeKB(ctx context.Context, runner Runner, p string) (int64, error) {
 	return pathSizeKBWithTimeout(ctx, runner, p, pathSizeProbeTimeout)

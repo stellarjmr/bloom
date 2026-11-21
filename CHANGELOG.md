@@ -10,6 +10,10 @@ Bloom records user-visible fixes, behavior changes, and features here so release
 
 ## Unreleased
 
+### Fixed
+
+- Stop `bm uninstall` from reading into an app's sandbox and group containers in a terminal without Full Disk Access. Measuring a container there, and the flag and permission repairs Bloom tried after its move failed, read into it, which can raise macOS's "would like to access data from other apps" prompt and wait for an answer, the repairs without any time limit. Bloom now checks the grant by reading folders macOS keeps behind it, leaves those containers unmeasured and out of the size total, and does not retry their move. macOS still keeps them in place, sudo included, until the terminal has Full Disk Access.
+
 ## v0.6.29 - 2026-11-17
 
 ### Added
