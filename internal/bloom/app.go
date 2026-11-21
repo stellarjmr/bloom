@@ -891,6 +891,7 @@ func (a *App) runUninstall(args []string) int {
 func (a *App) printUninstallSummary(summary BatchSummary, dryRun bool, showFiles bool) (int, int) {
 	processed := 0
 	failures := 0
+	grantMayHelp := false
 	for _, res := range summary.Results {
 		appName := res.App.displayName()
 		if res.Err != nil {
@@ -959,6 +960,13 @@ func (a *App) printUninstallSummary(summary BatchSummary, dryRun bool, showFiles
 			fmt.Fprintf(a.Err, "   ! %s may still be running; quit it manually if needed\n", appName)
 		}
 		for _, p := range res.Failed {
+			if containsString(res.Denied, p) {
+				if fullDiskAccessGuardsPath(p) {
+					grantMayHelp = true
+				}
+				fmt.Fprintf(a.Err, "   ! macOS denied access, kept %s\n", p)
+				continue
+			}
 			fmt.Fprintf(a.Err, "   ! could not move to Trash %s\n", p)
 		}
 		processed++
@@ -977,6 +985,13 @@ func (a *App) printUninstallSummary(summary BatchSummary, dryRun bool, showFiles
 				fmt.Fprintln(a.Out, "ran brew autoremove")
 			}
 		}
+	}
+	// The grant explains a refusal only in the folders it guards, and only
+	// when the check found it missing. Elsewhere, and with the grant, EPERM
+	// comes from System Integrity Protection or a system flag.
+	if grantMayHelp && fullDiskAccessProbe() == fullDiskAccessDenied {
+		fmt.Fprintln(a.Err, "\nThis terminal lacks Full Disk Access, so macOS keeps app containers, Application Scripts, and cookies from it; an administrator password cannot lift that.")
+		fmt.Fprintln(a.Err, "Turn on your terminal app in System Settings > Privacy & Security > Full Disk Access, quit and reopen it, then move the kept items to Trash.")
 	}
 	return processed, failures
 }

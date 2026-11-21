@@ -97,15 +97,31 @@ func listOneEntry(dir string) error {
 // Full Disk Access. A read there waits until someone answers the prompt,
 // so Bloom leaves such a path unread.
 func readWouldAskForAppData(p string) bool {
+	return inLibraryFolder(p, "Containers", "Group Containers") && fullDiskAccessProbe() != fullDiskAccessGranted
+}
+
+// fullDiskAccessGuardsPath reports whether p lies where macOS keeps
+// uninstall leftovers from a terminal without Full Disk Access, whoever
+// runs the command: an app's sandbox or group container, its Application
+// Scripts, or a cookie file. Only there does the missing grant explain a
+// refused move.
+func fullDiskAccessGuardsPath(p string) bool {
+	return inLibraryFolder(p, "Containers", "Group Containers", "Application Scripts", "Cookies")
+}
+
+// inLibraryFolder reports whether p lies below one of the named folders of
+// ~/Library, compared without case as APFS does.
+func inLibraryFolder(p string, names ...string) bool {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return false
 	}
 	p = filepath.Clean(p)
 	library := filepath.Join(home, "Library")
-	for _, root := range []string{filepath.Join(library, "Containers"), filepath.Join(library, "Group Containers")} {
+	for _, name := range names {
+		root := filepath.Join(library, name)
 		if pathAtOrBelowFold(p, root) && !strings.EqualFold(p, root) {
-			return fullDiskAccessProbe() != fullDiskAccessGranted
+			return true
 		}
 	}
 	return false

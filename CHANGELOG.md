@@ -13,6 +13,7 @@ Bloom records user-visible fixes, behavior changes, and features here so release
 ### Fixed
 
 - Stop `bm uninstall` from reading into an app's sandbox and group containers in a terminal without Full Disk Access. Measuring a container there, and the flag and permission repairs Bloom tried after its move failed, read into it, which can raise macOS's "would like to access data from other apps" prompt and wait for an answer, the repairs without any time limit. Bloom now checks the grant by reading folders macOS keeps behind it, leaves those containers unmeasured and out of the size total, and does not retry their move. macOS still keeps them in place, sudo included, until the terminal has Full Disk Access.
+- Say why `bm uninstall` kept a leftover that macOS refused to move. Such leftovers, typically an app's containers in a terminal without Full Disk Access, were listed as `could not move to Trash` like any other failure. They now read `macOS denied access, kept <path>`. When such a leftover is an app container, group container, Application Scripts folder, or cookie file, and Bloom's check finds the terminal without Full Disk Access, the summary adds once that an administrator password cannot lift the refusal and how to turn the access on.
 
 ## v0.6.29 - 2026-11-17
 

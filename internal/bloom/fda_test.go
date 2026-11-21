@@ -1,7 +1,9 @@
 package bloom
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -265,5 +267,145 @@ func TestUninstallKeepsAContainerItCouldNotMoveWithoutFullDiskAccess(t *testing.
 	}
 	if _, err := os.Stat(filepath.Join(container, "Data", "data")); err != nil {
 		t.Fatalf("container should stay in place: %v", err)
+	}
+}
+
+func TestTrashMoveRefusedByMacOS(t *testing.T) {
+	refused := &os.LinkError{Op: "rename", Old: "/src", New: "/dst", Err: syscall.EPERM}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"refused rename", refused, true},
+		{"refused rename behind the Trash wrappers", fmt.Errorf("could not move to Trash: %w", fmt.Errorf("Trash unavailable: %w", refused)), true},
+		{"unwritable folder", &os.LinkError{Op: "rename", Old: "/src", New: "/dst", Err: syscall.EACCES}, false},
+		{"broken Trash folder", fmt.Errorf("Trash unavailable: %w", &fs.PathError{Op: "mkdir", Path: "/home/.Trash", Err: syscall.EPERM}), false},
+		{"no cause", errors.New("could not move to Trash"), false},
+		{"no error", nil, false},
+	} {
+		if got := trashMoveRefusedByMacOS(tc.err); got != tc.want {
+			t.Fatalf("%s: refused = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestUninstallSummaryNamesWhatMacOSKept(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	library := filepath.Join(home, "Library")
+	container := filepath.Join(library, "Containers", "com.example.foo")
+	groupContainer := filepath.Join(library, "Group Containers", "TEAMID.com.example.bar")
+	unwritable := filepath.Join(library, "Caches", "com.example.foo")
+	flagged := filepath.Join(library, "Caches", "com.example.bar")
+	summary := BatchSummary{Results: []UninstallResult{
+		{App: AppEntry{Name: "Foo"}, Files: []string{"/Applications/Foo.app"}, Failed: []string{container, unwritable}, Denied: []string{container}},
+		{App: AppEntry{Name: "Bar"}, Files: []string{"/Applications/Bar.app"}, Failed: []string{groupContainer, flagged}, Denied: []string{groupContainer, flagged}},
+	}}
+	const remedy = "This terminal lacks Full Disk Access"
+	render := func(summary BatchSummary) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		app := App{Out: &stdout, Err: &stderr}
+		processed, failures := app.printUninstallSummary(summary, false, false)
+		if processed != len(summary.Results) || failures != 0 {
+			t.Fatalf("processed, failures = %d, %d; want %d, 0", processed, failures, len(summary.Results))
+		}
+		return stderr.String()
+	}
+	for _, tc := range []struct {
+		state      fullDiskAccessState
+		wantRemedy bool
+	}{
+		{fullDiskAccessDenied, true},
+		{fullDiskAccessGranted, false},
+		{fullDiskAccessUnknown, false},
+	} {
+		setFullDiskAccess(t, tc.state)
+		errText := render(summary)
+		for _, want := range []string{
+			"! macOS denied access, kept " + container + "\n",
+			"! macOS denied access, kept " + groupContainer + "\n",
+			"! macOS denied access, kept " + flagged + "\n",
+			"! could not move to Trash " + unwritable + "\n",
+		} {
+			if !strings.Contains(errText, want) {
+				t.Fatalf("grant %v: stderr missing %q:\n%s", tc.state, want, errText)
+			}
+		}
+		for _, refused := range []string{container, groupContainer, flagged} {
+			if strings.Contains(errText, "could not move to Trash "+refused+"\n") {
+				t.Fatalf("grant %v: %s is reported twice:\n%s", tc.state, refused, errText)
+			}
+		}
+		if got := strings.Count(errText, remedy); got != map[bool]int{true: 1, false: 0}[tc.wantRemedy] {
+			t.Fatalf("grant %v: remedy printed %d times:\n%s", tc.state, got, errText)
+		}
+	}
+
+	// Outside the folders the grant guards, a refusal comes from a system
+	// flag or SIP, and an ordinary failure needs no grant either.
+	setFullDiskAccess(t, fullDiskAccessDenied)
+	if errText := render(BatchSummary{Results: []UninstallResult{
+		{App: AppEntry{Name: "Bar"}, Files: []string{"/Applications/Bar.app"}, Failed: []string{flagged, unwritable}, Denied: []string{flagged}},
+	}}); strings.Contains(errText, remedy) {
+		t.Fatalf("remedy printed for refusals the grant does not explain:\n%s", errText)
+	}
+}
+
+func TestFullDiskAccessGuardsOnlyItsFolders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	library := filepath.Join(home, "Library")
+	for _, p := range []string{
+		filepath.Join(library, "Containers", "com.example.foo"),
+		filepath.Join(library, "Group Containers", "TEAMID.com.example.foo"),
+		filepath.Join(library, "Application Scripts", "com.example.foo"),
+		filepath.Join(library, "Cookies", "com.example.foo.binarycookies"),
+	} {
+		if !fullDiskAccessGuardsPath(p) {
+			t.Fatalf("%s should count as guarded by Full Disk Access", p)
+		}
+	}
+	for _, p := range []string{
+		filepath.Join(library, "Cookies"),
+		filepath.Join(library, "Caches", "com.example.foo"),
+		filepath.Join(library, "Application Support", "com.example.foo"),
+		filepath.Join(library, "Preferences", "com.example.foo.plist"),
+	} {
+		if fullDiskAccessGuardsPath(p) {
+			t.Fatalf("%s should not count as guarded by Full Disk Access", p)
+		}
+	}
+}
+
+// The stubborn mover hands its last rename error back on both ways out,
+// so an unwritable folder is never read as macOS's refusal.
+func TestStubbornTrashMoveKeepsTheRenameError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the folder permission that fails the move")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("BLOOM_TEST_TRASH_DIR", filepath.Join(home, "trash-stub"))
+	setFullDiskAccess(t, fullDiskAccessDenied)
+	for _, p := range []string{
+		// Without the grant a container returns before the repairs.
+		filepath.Join(home, "Library", "Containers", "com.example.foo"),
+		filepath.Join(home, "Library", "Caches", "com.example.foo"),
+	} {
+		writeSizedTestFile(t, filepath.Join(p, "data"), 1)
+		parent := filepath.Dir(p)
+		if err := os.Chmod(parent, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+		err := movePathToTrashStubborn(context.Background(), &recordingRunner{outputs: map[string]CommandOutput{}}, p)
+		if !errors.Is(err, syscall.EACCES) {
+			t.Fatalf("move of %s: error = %v, want the rename's EACCES", p, err)
+		}
+		if trashMoveRefusedByMacOS(err) {
+			t.Fatalf("move of %s: an unwritable folder read as macOS's refusal", p)
+		}
 	}
 }

@@ -79,6 +79,9 @@ type UninstallResult struct {
 	// ~/.config, or protected data.
 	ZapSkipped bool
 	ZapKept    []UninstallKeptPath
+	// Denied lists the failed leftovers whose move macOS itself refused,
+	// as it does for app containers in a terminal without Full Disk Access.
+	Denied []string
 }
 
 // skipZap leaves --zap out of the cask's uninstall and records why.
@@ -1497,6 +1500,9 @@ func UninstallApp(ctx context.Context, runner Runner, app AppEntry, dryRun bool)
 			// A leftover kept for a returned app was not a failed move.
 			if !errors.Is(err, errTrashMoveStopped) {
 				res.Failed = append(res.Failed, p)
+				if trashMoveRefusedByMacOS(err) {
+					res.Denied = append(res.Denied, p)
+				}
 			}
 			return
 		}
@@ -2605,7 +2611,8 @@ func movePathToTrashStubbornGuarded(ctx context.Context, runner Runner, p, expec
 	if stopped() {
 		return errTrashMoveStopped
 	}
-	if err := movePathToTrashWithIdentity(ctx, runner, p, expectedIdentity); err == nil {
+	err := movePathToTrashWithIdentity(ctx, runner, p, expectedIdentity)
+	if err == nil {
 		return nil
 	}
 	if expectedIdentity != "" && cleanPathIdentity(p) != expectedIdentity {
@@ -2615,7 +2622,7 @@ func movePathToTrashStubbornGuarded(ctx context.Context, runner Runner, p, expec
 	// walk raises macOS's data-access prompt without Full Disk Access and
 	// waits on it, and no flag or mode change lifts a privacy refusal.
 	if readWouldAskForAppData(p) {
-		return fmt.Errorf("could not move to Trash")
+		return fmt.Errorf("could not move to Trash: %w", err)
 	}
 	if stopped() {
 		return errTrashMoveStopped
@@ -2631,10 +2638,20 @@ func movePathToTrashStubbornGuarded(ctx context.Context, runner Runner, p, expec
 	if stopped() {
 		return errTrashMoveStopped
 	}
-	if err := movePathToTrashWithIdentity(ctx, runner, p, expectedIdentity); err == nil {
+	if err = movePathToTrashWithIdentity(ctx, runner, p, expectedIdentity); err == nil {
 		return nil
 	}
-	return fmt.Errorf("could not move to Trash")
+	return fmt.Errorf("could not move to Trash: %w", err)
+}
+
+// trashMoveRefusedByMacOS reports whether the rename into the Trash failed
+// with EPERM, the refusal of privacy protection, System Integrity
+// Protection, and an immutable flag on the item, its folder, or the Trash.
+// An unwritable folder fails with EACCES instead, and a Trash that is
+// missing, a symlink, or not a folder fails before the rename.
+func trashMoveRefusedByMacOS(err error) bool {
+	var linkErr *os.LinkError
+	return errors.As(err, &linkErr) && linkErr.Op == "rename" && errors.Is(linkErr.Err, syscall.EPERM)
 }
 
 const pathSizeProbeTimeout = 10 * time.Second
