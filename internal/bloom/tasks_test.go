@@ -343,6 +343,7 @@ func TestRunBrewFormulaeAndCasksShareMetadataUpdate(t *testing.T) {
 		"brew list --formula --full-name",
 		"brew upgrade stellarjmr/tool/bloom",
 		"brew outdated --quiet --cask --greedy",
+		"brew info --json=v2 --cask iterm2",
 		"brew upgrade --cask --greedy iterm2",
 	}
 	if !reflect.DeepEqual(r.calls, want) {
@@ -442,11 +443,14 @@ func TestCheckUpdatesUsesOfficialCheckCommands(t *testing.T) {
 }
 
 func TestRunBrewCasksUsesOfficialHomebrewCommands(t *testing.T) {
+	const iterm2URL = "https://iterm2.com/downloads/stable/iTerm2-3_6_6.zip"
 	r := &recordingRunner{
 		paths: map[string]bool{"brew": true},
 		outputs: map[string]CommandOutput{
 			"brew update --force":                   {},
 			"brew outdated --quiet --cask --greedy": {Stdout: "iterm2\n"},
+			"brew info --json=v2 --cask iterm2":     {Stdout: `{"casks":[{"token":"iterm2","full_token":"iterm2","url":"` + iterm2URL + `"}]}`},
+			caskProbeCall(iterm2URL):                {Stdout: "0 0 200 0.040000 0.090000 ip=203.0.113.7\n"},
 			"brew upgrade --cask --greedy iterm2":   {},
 		},
 	}
@@ -455,9 +459,14 @@ func TestRunBrewCasksUsesOfficialHomebrewCommands(t *testing.T) {
 	if res.Err != nil {
 		t.Fatal(res.Err)
 	}
+	if res.Output != "" {
+		t.Fatalf("output = %q, want no note", res.Output)
+	}
 	want := []string{
 		"brew update --force",
 		"brew outdated --quiet --cask --greedy",
+		"brew info --json=v2 --cask iterm2",
+		caskProbeCall(iterm2URL),
 		"brew upgrade --cask --greedy iterm2",
 	}
 	if !reflect.DeepEqual(r.calls, want) {

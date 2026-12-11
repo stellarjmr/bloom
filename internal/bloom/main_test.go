@@ -20,6 +20,7 @@ func TestMain(m *testing.M) {
 	}
 	caskroomDirs = []string{filepath.Join(dir, "Caskroom")}
 	fullDiskAccessProbe = func() fullDiskAccessState { return fullDiskAccessGranted }
+	homebrewDownloadSetting = func(string) string { return "" }
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

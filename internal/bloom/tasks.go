@@ -372,12 +372,32 @@ func runBrewCasks(ctx context.Context, r Runner, opts UpdateOptions) TaskResult 
 	if opts.DryRun {
 		return TaskResult{Status: StatusDryRun, Message: fmt.Sprintf("%d casks", len(casks)), Summary: summaryLines(casks)}
 	}
+	var notes []string
+	if unreachable := unreachableCasks(ctx, r, casks); len(unreachable) > 0 {
+		reachable := make([]string, 0, len(casks))
+		for _, name := range casks {
+			if host, ok := unreachable[name]; ok {
+				notes = append(notes, caskSkipNote(name, host))
+				continue
+			}
+			reachable = append(reachable, name)
+		}
+		casks = reachable
+	}
+	output := strings.Join(notes, "\n")
+	if len(casks) == 0 {
+		return TaskResult{Status: StatusOK, Output: output}
+	}
 	args := append([]string{"upgrade", "--cask", "--greedy"}, casks...)
 	upgrade := r.Run(ctx, "brew", args...)
 	if upgrade.Err != nil {
-		return failed(upgrade)
+		res := failed(upgrade)
+		if output != "" {
+			res.Output = output + "\n" + res.Output
+		}
+		return res
 	}
-	return TaskResult{Status: StatusOK, Message: fmt.Sprintf("%d changed", len(casks)), Summary: summaryLines(casks)}
+	return TaskResult{Status: StatusOK, Message: fmt.Sprintf("%d changed", len(casks)), Summary: summaryLines(casks), Output: output}
 }
 
 func runAmp(ctx context.Context, r Runner, opts UpdateOptions) TaskResult {
